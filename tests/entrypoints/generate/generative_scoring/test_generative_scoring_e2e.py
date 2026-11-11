@@ -135,6 +135,21 @@ class TestGenerativeScoringAPI:
         assert response.status_code == expected_status
 
     @pytest.mark.asyncio
+    async def test_more_labels_than_max_logprobs(self, server: RemoteOpenAIServer):
+        """The server uses the default --max-logprobs 20."""
+        response = requests.post(
+            server.url_for("generative_scoring"),
+            json={
+                "model": MODEL_NAME,
+                "query": "Rate this answer with a letter: ",
+                "items": ["Paris"],
+                "label_token_ids": list(range(100, 125)),
+            },
+        )
+        assert response.status_code == 200
+        assert 0.0 <= response.json()["data"][0]["score"] <= 1.0
+
+    @pytest.mark.asyncio
     async def test_score_consistency(self, server: RemoteOpenAIServer):
         """Test that scores are deterministic across identical requests."""
         request_body = {

@@ -272,7 +272,6 @@ class ServingGenerativeScoring(BaseServing):
         # logits via log_softmax before any sampling transformations.
         sampling_params = SamplingParams(
             max_tokens=1,
-            logprobs=len(request.label_token_ids),
             logprob_token_ids=request.label_token_ids,
             n=1,
             watermarking=False,

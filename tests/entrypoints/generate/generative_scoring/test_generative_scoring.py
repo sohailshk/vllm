@@ -18,6 +18,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from vllm.config import ModelConfig
 from vllm.config.multimodal import MultiModalConfig
 from vllm.entrypoints.generate.generative_scoring.serving import (
     GenerativeScoringItemResult,
@@ -343,6 +344,37 @@ class TestGeneration:
         assert len(result.data) == 2
         for item_result in result.data:
             assert 0.0 <= item_result.score <= 1.0
+
+    @pytest.mark.asyncio
+    async def test_label_reads_are_not_capped_by_max_logprobs(self):
+        """`logprob_token_ids` takes up to 128 ids; also asking for that many
+        top-k `logprobs` would subject the request to `max_logprobs`."""
+        mock_engine = _create_mock_engine()
+        serving = _create_serving(mock_engine)
+        label_token_ids = list(range(1000, 1025))
+        mock_output = _create_mock_request_output(
+            {token_id: -float(i) for i, token_id in enumerate(label_token_ids)}
+        )
+        state = SimpleNamespace(sampling_params=None)
+
+        async def mock_generate(*args, **kwargs):
+            state.sampling_params = args[1]
+            yield mock_output
+
+        mock_engine.generate = mock_generate
+        request = GenerativeScoringRequest(
+            model=MODEL_NAME,
+            query=[100, 101],
+            items=[[200, 201]],
+            label_token_ids=label_token_ids,
+        )
+        result = await serving.create_generative_scoring(request, None)
+
+        assert isinstance(result, GenerativeScoringResponse)
+        model_config = ModelConfig(model=MODEL_NAME)
+        assert model_config.max_logprobs < len(label_token_ids)
+        state.sampling_params.verify(model_config, None, None, None)
+        assert state.sampling_params.num_logprobs == len(label_token_ids)
 
     @pytest.mark.asyncio
     async def test_missing_read_returns_server_error_without_traceback(
