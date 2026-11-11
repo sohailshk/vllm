@@ -135,6 +135,22 @@ class TestGenerativeScoringAPI:
         assert response.status_code == expected_status
 
     @pytest.mark.asyncio
+    async def test_prompt_longer_than_context_is_rejected(
+        self, server: RemoteOpenAIServer
+    ):
+        """The server runs with --max-model-len 512; the prompt is not cut."""
+        response = requests.post(
+            server.url_for("generative_scoring"),
+            json={
+                "model": MODEL_NAME,
+                "query": [100] * 512,
+                "items": [[200]],
+                "label_token_ids": [9454, 2753],
+            },
+        )
+        assert response.status_code == 400
+
+    @pytest.mark.asyncio
     async def test_score_consistency(self, server: RemoteOpenAIServer):
         """Test that scores are deterministic across identical requests."""
         request_body = {

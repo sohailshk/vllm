@@ -27,7 +27,7 @@ from vllm.entrypoints.serve.engine.protocol import (
 )
 from vllm.entrypoints.serve.engine.serving import BaseServing
 from vllm.entrypoints.serve.utils.request_logger import RequestLogger
-from vllm.exceptions import GenerationError
+from vllm.exceptions import GenerationError, VLLMValidationError
 from vllm.inputs import EngineInput, tokens_input
 from vllm.logger import init_logger
 from vllm.sampling_params import SamplingParams
@@ -260,6 +260,8 @@ class ServingGenerativeScoring(BaseServing):
             engine_inputs, prompt_token_counts = await self._build_prompts(
                 request, tokenizer, self.model_config.max_model_len
             )
+        except VLLMValidationError as e:
+            return self.create_error_response(e)
         except (ValueError, TypeError) as e:
             logger.exception("Error building prompts")
             return self.create_error_response(e)
@@ -372,7 +374,7 @@ class ServingGenerativeScoring(BaseServing):
         Args:
             request: The request containing query, items, and settings.
             tokenizer: The tokenizer to use.
-            max_model_len: Maximum model context length for truncation.
+            max_model_len: Maximum model context length.
 
         Returns:
             Tuple of (list of EngineInput, list of prompt token counts).
@@ -390,7 +392,7 @@ class ServingGenerativeScoring(BaseServing):
         engine_inputs: list[EngineInput] = []
         prompt_token_counts: list[int] = []
 
-        for item in request.items:
+        for index, item in enumerate(request.items):
             # Tokenize item if it's a string
             if isinstance(item, str):
                 # Don't add special tokens for items to avoid duplicate BOS/EOS
@@ -407,10 +409,17 @@ class ServingGenerativeScoring(BaseServing):
             else:
                 prompt_token_ids = query_token_ids + item_token_ids
 
-            # Truncate to max_model_len - 1 to leave room for 1 output token
-            max_prompt_len = max_model_len - 1
-            if len(prompt_token_ids) > max_prompt_len:
-                prompt_token_ids = prompt_token_ids[:max_prompt_len]
+            # Leave room for the single output token.
+            if len(prompt_token_ids) >= max_model_len:
+                raise VLLMValidationError(
+                    f"This model's maximum context length is {max_model_len} "
+                    f"tokens. However, the prompt for item {index} contains "
+                    f"{len(prompt_token_ids)} tokens, which leaves no room for "
+                    f"the output token. Please reduce the length of the query "
+                    f"or the item.",
+                    parameter="items",
+                    value=len(prompt_token_ids),
+                )
 
             engine_inputs.append(
                 tokens_input(prompt_token_ids, cache_salt=request.cache_salt)

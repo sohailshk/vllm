@@ -7,6 +7,7 @@ This endpoint is automatically available when the server is started with a gener
 **Requirements:**
 
 - The `label_token_ids` parameter is **required** and must contain **at least 1 token ID**.
+- The query plus each item must fit in `max_model_len - 1` tokens; longer prompts return a 400 error instead of being truncated.
 - When 2 label tokens are provided, the score equals `P(label_token_ids[0]) / (P(label_token_ids[0]) + P(label_token_ids[1]))` (softmax over the two labels).
 - When more labels are provided, the score is the softmax-normalized probability of the first label token across all label tokens.
 

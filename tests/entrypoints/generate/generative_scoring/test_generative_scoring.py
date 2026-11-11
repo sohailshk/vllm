@@ -248,17 +248,32 @@ class TestValidation:
                 {"query": "q", "items": [], "label_token_ids": [100, 200]},
                 "at least one item",
             ),
+            (
+                {
+                    "query": [100],
+                    "items": [[200], list(range(100))],
+                    "label_token_ids": [100, 200],
+                },
+                "item 1",
+            ),
         ],
-        ids=["invalid_token_id", "empty_items"],
+        ids=["invalid_token_id", "empty_items", "prompt_exceeds_context"],
     )
     async def test_validation_errors(self, request_kwargs, expected_error):
         """Test that invalid inputs return appropriate errors."""
         mock_engine = _create_mock_engine()
+        mock_output = _create_mock_request_output({100: -1.0, 200: -2.0})
+
+        async def mock_generate(*args, **kwargs):
+            yield mock_output
+
+        mock_engine.generate = mock_generate
         serving = _create_serving(mock_engine)
         request = GenerativeScoringRequest(model=MODEL_NAME, **request_kwargs)
         result = await serving.create_generative_scoring(request, None)
 
         assert isinstance(result, ErrorResponse)
+        assert result.error.code == 400
         assert expected_error in result.error.message.lower()
 
 
@@ -291,6 +306,23 @@ class TestPromptBuilding:
 
         for i, exp in enumerate(expected):
             assert engine_inputs[i]["prompt_token_ids"] == exp  # type: ignore[typeddict-item]
+
+    @pytest.mark.asyncio
+    async def test_prompt_one_token_below_the_context_is_not_cut(self):
+        """Off-by-one guard: max_model_len - 1 tokens still leave room for the
+        output token."""
+        serving = _create_serving(_create_mock_engine())
+        request = GenerativeScoringRequest(
+            query=[100] * 60,
+            items=[[200] * 39],
+            label_token_ids=[500, 501],
+        )
+        engine_inputs, counts = await serving._build_prompts(
+            request, MagicMock(), max_model_len=100
+        )
+
+        assert counts == [99]
+        assert len(engine_inputs[0]["prompt_token_ids"]) == 99  # type: ignore[typeddict-item]
 
 
 class TestGeneration:
@@ -343,6 +375,35 @@ class TestGeneration:
         assert len(result.data) == 2
         for item_result in result.data:
             assert 0.0 <= item_result.score <= 1.0
+
+    @pytest.mark.asyncio
+    async def test_overlong_prompt_is_a_client_error_without_traceback(
+        self, monkeypatch
+    ):
+        mock_engine = _create_mock_engine()
+        mock_output = _create_mock_request_output({1234: -1.0, 5678: -2.0})
+
+        async def mock_generate(*args, **kwargs):
+            yield mock_output
+
+        mock_engine.generate = mock_generate
+        serving = _create_serving(mock_engine)
+        log_exception = MagicMock()
+        monkeypatch.setattr(
+            "vllm.entrypoints.generate.generative_scoring.serving.logger.exception",
+            log_exception,
+        )
+        request = GenerativeScoringRequest(
+            model=MODEL_NAME,
+            query=list(range(100)),
+            items=[[200]],
+            label_token_ids=[1234, 5678],
+        )
+        result = await serving.create_generative_scoring(request, None)
+
+        assert isinstance(result, ErrorResponse)
+        assert result.error.code == 400
+        log_exception.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_missing_read_returns_server_error_without_traceback(
